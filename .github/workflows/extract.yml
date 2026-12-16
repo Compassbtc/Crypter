@@ -1,0 +1,87 @@
+name: extract
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**.zip"
+  workflow_dispatch:
+    inputs:
+      archive:
+        description: Archive to extract (path from repo root)
+        required: true
+        default: bundle.zip
+      delete_after:
+        description: Delete the archive after a successful extract
+        type: boolean
+        default: true
+      dry_run:
+        description: Only list contents, change nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extract
+  cancel-in-progress: true
+
+jobs:
+  extract:
+    # the bot commit must not re-trigger this job
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve archive
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.archive }}" ]; then
+            ARCHIVE="${{ inputs.archive }}"
+          else
+            ARCHIVE="$(git ls-files '*.zip' | head -n1)"
+          fi
+          [ -n "$ARCHIVE" ] || { echo "no .zip found in the repo"; exit 1; }
+          [ -f "$ARCHIVE" ] || { echo "not a file: $ARCHIVE"; exit 1; }
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+          echo "resolved: $ARCHIVE ($(stat -c%s "$ARCHIVE") bytes)"
+
+      - name: Inspect
+        shell: bash
+        run: unzip -l "${{ steps.resolve.outputs.archive }}"
+
+      - name: Extract
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -o -q "${{ steps.resolve.outputs.archive }}" -d .
+          echo "extracted:"
+          git status --porcelain
+
+      - name: Commit
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.delete_after }}" != "false" ]; then
+            rm -f "${{ steps.resolve.outputs.archive }}"
+          fi
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+            exit 0
+          fi
+
+          git commit -m "chore: extract ${{ steps.resolve.outputs.archive }}"
+          git push
